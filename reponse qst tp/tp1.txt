@@ -1,0 +1,44 @@
+Questions du compte rendu
+
+1.1. Différence entre un paramètre et une métrique
+
+Dans MLflow, un paramètre est un réglage que je choisis avant de lancer l’entraînement. Il décrit 
+comment le modèle est configuré. Par exemple, n_estimators = 500 ou max_depth = 16. 
+Une métrique est un résultat que je mesure après l’entraînement, pour savoir si le modèle est bon. Par exemple,
+ f1_test = 0,8669. Les paramètres servent à expliquer un résultat et les métriques servent à comparer les exécutions entre elles. 
+ Dans mon TP, j’ai fait varier n_estimators et max_depth (les paramètres) et j’ai comparé les exécutions sur le F1 (la métrique).
+
+
+ 2. F1 très proche, durées très différentes
+
+Je promeus l’exécution la plus rapide. Dans mon TP, rf-300-12 (0,8636) et rf-500-16 (0,8669) ont un F1 presque identique.
+ Un écart de 0,003 est probablement du bruit de mesure, avec seulement 1 250 lignes de test. Le modèle plus lent coûte 
+ plus de temps de calcul et fait attendre davantage en production. Il est aussi plus long à réentraîner. Le gain est 
+ trop petit pour justifier ce coût. J’ai d’ailleurs observé que le gain s’écrase après 300 arbres.
+
+
+ 3. Utilité de l’alias production
+
+Le code du service d’inférence charge models:/fraude-tp1@production et ne connaît ni le chemin du fichier, ni le numéro de version.
+ Pour changer de modèle, je déplace seulement l’alias dans le registre. Je n’ai pas besoin de modifier ni de redéployer le code.
+  Cela permet aussi un retour arrière immédiat si le nouveau modèle se comporte mal, en remettant l’alias sur l’ancienne version.
+   Si le numéro de version était écrit dans le code, je devrais modifier le code à chaque changement.
+
+
+
+
+4. Contenu du fichier .dvc et pourquoi Git ne suit pas le CSV
+
+Le fichier .dvc est un petit pointeur. Il contient l’empreinte md5 du fichier de données, sa taille et son chemin. C’est un fichier de quelques
+ dizaines d’octets qui remplace le CSV dans Git. Git est fait pour versionner du texte léger, comme du code. Si je lui donnais un gros fichier
+  de données, le dépôt deviendrait lourd. À chaque modification du CSV, Git garderait une copie complète dans l’historique. Avec DVC,
+   Git ne versionne que le pointeur, et les données sont stockées à part. L’empreinte md5 permet aussi de vérifier qu’on utilise exactement 
+   la même version des données.
+
+5. Deux informations à journaliser en plus
+
+D’abord, le commit Git du code et la version des données (l’empreinte DVC). Avec eux, je peux retrouver exactement quel code et 
+quel jeu de données ont produit l’exécution. Ensuite, les versions de Python et des bibliothèques (scikit-learn, pandas...), ainsi que
+ la graine aléatoire. Les résultats peuvent changer selon la version des bibliothèques. Dans mon installation, j’ai eu un avertissement,
+  car un modèle sauvegardé avec scikit-learn 1.8.0 était relu avec la 1.9.1. Sans ces informations, je ne pourrais pas rejouer l’exécution
+   à l’identique.

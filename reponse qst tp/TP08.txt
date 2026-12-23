@@ -1,0 +1,127 @@
+TP 8 - Appliquer des techniques d'explicabilité (XAI)
+Réponses aux questions du compte rendu (français simple, niveau B1.2)
+=======================================================================
+
+Mes résultats (dossier de Mme Benali : 1 800 MAD, 30 mois, 4 opérations, la nuit) :
+- Forêt + SHAP : P = 0,674 ; nuit +0,30 ; montant +0,17.
+- EBM : P = 0,928 ; nuit +4,36 ; montant +4,13 (en log-cote).
+- Orange : P = 0,78 ; montant +0,25 ; nuit +0,29 (0,16 + 0,13).
+- H2O (GBM, car XGBoost manque sous Windows) : P = 0,811 ; nuit +3,70 ; montant +2,68 (en log-cote).
+Tous les outils donnent la même décision (bloqué) et les mêmes causes principales : la nuit et le montant.
+
+
+Question 1 - Phrase pour Mme Benali et contrefactuel. Pourquoi ne pas dire « ayez 92 mois d'ancienneté » ?
+-----------------------------------------------------------------------
+Phrase : « Votre paiement de 1 800 MAD a été mis en attente surtout parce qu'il a été fait la nuit et que
+son montant est élevé. Un conseiller va le vérifier rapidement. »
+
+Contrefactuel : « Le même paiement, fait pendant la journée, n'aurait pas été bloqué. » (Le risque passe
+de 67 % à 3,5 %.)
+
+On ne dit pas « ayez 92 mois d'ancienneté » (64 mois avec mon modèle), parce que la cliente ne peut rien
+y faire : elle ne peut pas changer son passé. Cette phrase serait absurde et pourrait paraître injuste
+envers les clients récents. Un bon contrefactuel doit proposer une action possible.
+
+
+Question 2 - MDI, permutation et SHAP global donnent-ils le même classement ? Pourquoi nuit vaut 0,093
+avec MDI et 0,193 avec la permutation ?
+-----------------------------------------------------------------------
+Non. Le montant est premier partout, mais l'ordre des autres variables change :
+- MDI : anciennete, puis freq_24h, puis nuit ;
+- permutation : freq_24h et anciennete (presque égales), puis nuit ;
+- SHAP global : anciennete, nuit et freq_24h sont presque à égalité.
+
+MDI compte combien les coupures de l'arbre améliorent la pureté des groupes. Cette méthode favorise les
+variables continues, qui offrent beaucoup de seuils possibles. La variable nuit ne vaut que 0 ou 1 : il
+n'y a qu'une seule coupure possible, donc son score MDI est faible.
+La permutation mélange les valeurs d'une variable et mesure la baisse du F1. Quand on mélange nuit, le F1
+baisse beaucoup. La permutation montre donc la vraie utilité de nuit.
+
+
+Question 3 - LIME : quelles contributions sont stables, lesquelles changent de signe ? Quelle règle
+adopter ?
+-----------------------------------------------------------------------
+Le montant et la nuit sont stables : ils sont toujours positifs et toujours en tête, quelle que soit la
+graine (montant entre +0,38 et +0,50 ; nuit entre +0,18 et +0,24).
+L'ancienneté change de signe avec 500 voisins (de -0,009 à +0,057). La fréquence change de signe avec
+2 000 voisins (de -0,038 à +0,011). Ces valeurs sont proches de zéro, donc le hasard suffit à les
+inverser.
+
+Règle : avant de donner une explication à un client, on la recalcule avec plusieurs graines et plusieurs
+tailles de voisinage. On communique seulement les causes dont le signe reste toujours le même. Ici : le
+montant et la nuit.
+
+
+Question 4 - Quelle information a révélé la fuite ? Pourquoi un F1 de 0,93 aurait-il dû alerter ?
+-----------------------------------------------------------------------
+L'importance par permutation a révélé la fuite : la variable statut_enquete avait 0,754, beaucoup plus
+que le montant (0,285). Or cette information est connue seulement après l'enquête de la banque. Elle
+n'existe pas au moment où on doit décider de bloquer le paiement.
+
+Le F1 est passé de 0,864 à 0,932 en ajoutant une seule colonne, avec les mêmes données et le même
+algorithme. Sur un problème difficile comme la fraude, un tel gain est « trop beau pour être vrai ». Le
+modèle a appris à lire la réponse au lieu de détecter la fraude. En production, cette colonne serait vide
+et le modèle ne marcherait plus.
+
+
+Question 5 - La logistique avec log(montant) a 0,8593 et la forêt 0,8636. Quel modèle mettre en
+production pour bloquer des paiements ?
+-----------------------------------------------------------------------
+Je choisis la régression logistique avec log(montant). Elle perd seulement 0,4 point de F1, mais :
+- elle n'a que 4 coefficients faciles à expliquer (chaque mois d'ancienneté multiplie la cote de fraude
+  par 0,928 ; chaque opération en plus sur 24 h la multiplie par 4,76) ;
+- son explication est exacte et stable, sans besoin de SHAP ou de LIME ;
+- ses effets vont toujours dans le même sens, sans les « bosses » bizarres de la forêt ;
+- elle est facile à contrôler par un auditeur (loi 09-08), légère et rapide.
+Quand on bloque un paiement, il faut pouvoir justifier la décision au client. Ici, l'explicabilité vaut
+plus que 0,4 point de F1. L'EBM (0,8538) ou le boosting avec contrainte de monotonie (0,8527) sont aussi
+de bonnes options.
+
+
+Question 6 - Pourquoi les clients honnêtes du groupe B ont-ils deux fois plus de fausses alertes ? Quelle
+métrique d'équité choisir ?
+-----------------------------------------------------------------------
+Le modèle ne voit pas le groupe. Mais le groupe B contient plus de clients récents, et l'ancienneté est
+une variable du modèle. L'ancienneté joue donc le rôle d'un « indicateur caché » du groupe (une variable
+proxy). Les clients honnêtes et récents, plus souvent dans le groupe B, sont donc plus souvent signalés
+par erreur : 2,13 % contre 1,08 %.
+
+Je choisis le taux de fausses alertes (taux de faux positifs). Il mesure le tort fait aux clients
+honnêtes : carte bloquée, gêne, appels. Ce tort doit être le même pour tout le monde. Je ne choisis pas
+l'égalité des taux d'alerte, car le groupe B a réellement deux fois plus de fraudes (15,5 % contre
+8,1 %). Le rappel est déjà presque égal (84,6 % contre 85,5 %).
+
+
+Question 7 - Comment comparer honnêtement des explications venant d'outils différents ?
+-----------------------------------------------------------------------
+- Mettre tout sur la même échelle : transformer les log-cotes en probabilité (1 / (1 + e^-x)), ou
+  comparer seulement l'ordre et le signe des contributions.
+- Regrouper les colonnes d'une même variable : dans Orange, nuit = nuit=0 + nuit=1 = 0,29.
+- Comparer le même modèle si possible. Sinon, dire clairement que les modèles sont différents (100 ou
+  300 arbres, GBM ou forêt).
+- Utiliser la même référence (données de fond, valeur de base) et la même classe cible (1).
+- Juger surtout l'accord entre les outils : ici, les cinq outils mettent la nuit et le montant en tête.
+  C'est une conclusion solide.
+
+
+Question 8 - Si la colonne fautive s'appelait montant_verifie, quel garde-fou la détecterait encore ?
+Calculez la part de la variable en tête.
+-----------------------------------------------------------------------
+Le garde-fou 1 (liste des noms autorisés) ne la verrait pas, car le nom semble normal.
+Le garde-fou 2 (une seule variable ne doit pas écraser les autres) la détecterait :
+  part = 0,754 / (0,754 + 0,285 + 0,056 + 0,046 + 0,045) = 0,754 / 1,186 = 63,6 %
+63,6 % est plus grand que 60 %, donc le modèle est refusé.
+Pour le modèle sain, le montant représente 44 % : il est accepté.
+On pourrait aussi ajouter un garde-fou sur une hausse trop forte du F1 par rapport à la version
+précédente.
+
+
+Question 9 - Quels éléments permettraient de reconstituer la décision de Mme Benali dans six mois ?
+-----------------------------------------------------------------------
+- La version du modèle dans MLflow (run, paramètres 300 arbres et profondeur 12, graine 42).
+- Les données versionnées avec DVC et le code dans Git (numéro de commit).
+- Le dossier envoyé (1 800 MAD, 30 mois, 4 opérations, nuit) et le score obtenu (0,674).
+- L'explication SHAP enregistrée (shap_benali.png, valeur de base 0,115, contributions).
+- La fiche modèle MODEL_CARD.md (version, limites, équité) et le journal de Prefect (contrôle réussi).
+- Les versions des bibliothèques (pip freeze : scikit-learn, shap, Python) et le système d'exploitation,
+  car H2O se comporte différemment sous Windows.

@@ -1,0 +1,118 @@
+TP 7 - Automatiser les workflows MLOps (Prefect et Node-RED)
+Réponses aux questions du compte rendu (français simple, niveau B1.2)
+=======================================================================
+
+Mes résultats :
+- Exécution réussie : F1 = 0,8636 >= 0,82, modèle accepté (pumpkin-wallaby, tourmaline-coati).
+- Exécution échouée : max_depth = 2, F1 = 0,2013 < 0,82, modèle refusé par la tâche « valider ».
+- Planification : chaque lundi à 6 h (cron 0 6 * * 1).
+- Node-RED flux 1 : un clic a créé l'exécution myrtle-tapir, puis le worker l'a terminée.
+- Node-RED flux 2 : la panne du service (port 8101) a été détectée et écrite dans reports/alertes.log.
+
+
+Question 1 - Quelle différence de rôle entre Prefect, Node-RED et une chaîne d'intégration continue ?
+-----------------------------------------------------------------------
+- Prefect (orchestrateur) lance et surveille des traitements écrits en Python. Il découpe le travail en
+  tâches (rejouer le pipeline, lire les métriques, valider, notifier). Il garde un historique, fait des
+  réessais et lance les traitements selon un planning.
+- Node-RED (outil low-code) relie ces traitements à des événements : un clic sur un bouton, une
+  minuterie, une erreur. On le construit avec la souris, sans écrire de code. Une personne du métier
+  peut donc l'utiliser.
+- Une chaîne d'intégration continue (CI, par exemple GitHub Actions) vérifie le code à chaque
+  modification (tests, construction). Elle se lance quand on envoie du code, pas selon un horaire.
+Les trois outils sont complémentaires : la CI vérifie le code, Prefect l'exécute régulièrement, et
+Node-RED le relie aux événements.
+
+
+Question 2 - Le workflow échoue un lundi à 6 h. Comment l'équipe l'apprend-elle ? Que doit-elle
+trouver ? Comment Node-RED peut-il aider ?
+-----------------------------------------------------------------------
+Dans l'interface de Prefect, l'exécution apparaît en rouge (état Failed). L'équipe peut voir quelle tâche
+a échoué et lire son journal. Dans mon test, c'était la tâche « valider », avec le message
+« F1 0.2013 < seuil 0.82 : modele refuse ».
+L'équipe doit trouver : la date, l'état de chaque tâche, le message d'erreur et les paramètres utilisés.
+
+Mais si personne ne regarde l'interface à 6 h, personne n'est au courant. Il faut donc une alerte qui
+arrive toute seule. Node-RED peut interroger l'API de Prefect toutes les quelques minutes, repérer une
+exécution en échec et envoyer un message (e-mail, Teams, Slack) ou écrire dans un journal d'incidents,
+comme le fichier alertes.log du flux 2.
+
+
+Question 3 - Pourquoi deux réessais sur la tâche de pipeline, mais aucun sur la tâche de validation ?
+-----------------------------------------------------------------------
+Une erreur dans le pipeline peut être passagère : un fichier occupé, un verrou de DVC, un problème de
+réseau. Si on réessaie quelques secondes plus tard, cela peut marcher. Je l'ai vu pendant le TP : trois
+exécutions lancées en même temps se disputaient DVC, et toutes ont fini en vert.
+
+Une erreur de validation n'est pas passagère. Avec les mêmes données et les mêmes paramètres, le F1
+restera 0,2013. Réessayer ne change rien : on perd du temps, et on risque de cacher un vrai problème de
+qualité.
+
+
+Question 4 - Le bouton du flux 1 permet à n'importe qui de relancer le réentraînement. Quels risques ?
+Quelles protections ?
+-----------------------------------------------------------------------
+Les risques :
+- quelqu'un peut lancer beaucoup de réentraînements. Pendant le TP, plusieurs clics ont lancé trois
+  exécutions en même temps : cela consomme des ressources et crée des conflits ;
+- un réentraînement avec de mauvaises données peut produire un moins bon modèle ;
+- Node-RED et l'API de Prefect n'ont pas de mot de passe ;
+- on ne sait pas qui a cliqué.
+
+Les protections :
+- un mot de passe pour Node-RED et pour Prefect ;
+- une seule exécution à la fois (limite de concurrence), ou un délai minimum entre deux lancements ;
+- un journal qui note qui a cliqué et à quelle heure ;
+- une confirmation avant l'envoi ;
+- pas de mise en production automatique : le modèle doit passer la règle de qualité et être validé par
+  une personne.
+
+
+Question 5 - Expliquez l'incident de la règle « otherwise ». Quelle leçon pour une surveillance
+automatique ?
+-----------------------------------------------------------------------
+Avec « otherwise » (« sinon »), tout message qui n'était pas une fraude allait dans la sortie
+« Transaction normale ». Quand le service est tombé en panne, le message d'erreur n'était pas égal à 1.
+Il est donc parti dans « sinon » et s'est affiché comme une transaction normale. La panne était cachée :
+tout semblait aller bien.
+
+Avec la règle « == 0 », un message inattendu ne va dans aucune sortie, et seul le nœud catch signale la
+panne. Pendant mon test, « Transaction normale » ne s'est jamais affiché pendant la panne.
+
+Leçon : une surveillance doit traiter chaque cas attendu de façon explicite. Un cas inattendu doit être
+traité comme une anomalie, jamais comme un cas normal. Et il faut toujours tester la surveillance en
+simulant une vraie panne. Une surveillance qui cache une panne est pire que pas de surveillance, car elle
+rassure à tort.
+
+
+Question 6 - Avantages et risques d'une interface graphique plutôt qu'un fichier versionné ? L'export
+JSON règle-t-il tout ?
+-----------------------------------------------------------------------
+Avantages : pas besoin de savoir programmer, on voit tout de suite le flux, on le construit et on le
+teste vite (bouton Deploy et panneau de débogage).
+
+Risques :
+- tant qu'on ne l'exporte pas, le flux existe seulement sur un ordinateur ;
+- les modifications se font sans relecture et sans historique : on ne sait pas qui a changé quoi ;
+- une petite erreur (un fil mal relié, une case décochée) passe facilement inaperçue.
+
+L'export JSON ne règle pas tout :
+- il faut penser à le faire à la main ;
+- le fichier JSON est difficile à lire (identifiants aléatoires, positions x et y) ;
+- il contient des valeurs écrites en dur, comme l'identifiant du déploiement Prefect ou le chemin
+  C:\Users\..., qui ne marchent pas sur un autre ordinateur ;
+- il ne contient pas les mots de passe ni les modules installés.
+Il vaut mieux activer le mode « Projets » de Node-RED (lié à Git) et utiliser des variables
+d'environnement pour les adresses et les chemins.
+
+
+Question 7 - Quel autre événement pourrait déclencher le réentraînement ? Comment le détecter ?
+-----------------------------------------------------------------------
+- L'arrivée de nouvelles données : un nouveau fichier dans data/, ou une nouvelle version détectée par
+  DVC. On peut le surveiller avec un nœud « watch » dans Node-RED.
+- Un changement dans les données (dérive) : par exemple, les montants en production ne ressemblent plus
+  à ceux de l'entraînement, ou la part de fraudes prédites change beaucoup. On le mesure avec un test
+  statistique calculé régulièrement (PSI, Kolmogorov-Smirnov, ou l'outil Evidently).
+- Une baisse de performance : quand on connaît les vraies fraudes, on recalcule le F1. S'il passe sous
+  0,82, Node-RED appelle Prefect, exactement comme le bouton du flux 1.
+- Une modification du code ou de params.yaml fusionnée dans Git, détectée par la CI.

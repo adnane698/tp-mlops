@@ -1,0 +1,111 @@
+TP 9 - Conteneuriser un modèle avec Docker et le déployer sur Kubernetes
+Réponses aux questions du compte rendu (français simple, niveau B1.2)
+=======================================================================
+
+Mes résultats :
+- Probabilité de Mme Benali : 0,6738 sur ma machine, dans Docker et dans Kubernetes
+  (le sujet donne 0,8899, mais ma forêt donne 0,6738 depuis le TP 8).
+- Reconstruction après une modification du code : 5,8 s (bon ordre), environ 50 s (mauvais ordre).
+- Mise à jour vers la version 2.0 : 208 requêtes, 0 erreur.
+- Je suis monté à 3 pods (4 pods impossibles : pas assez de ressources sur mon ordinateur).
+
+
+Question 1 - Différence entre une image et un conteneur ? Après une modification de api/main.py, que
+faut-il faire ?
+-----------------------------------------------------------------------
+Une image est un modèle figé, en lecture seule. Elle contient Python, les bibliothèques, le code et le
+modèle (par exemple fraude-api:1.0 ou python:3.12-slim).
+Un conteneur est une copie de l'image qui est en train de tourner. Il a son propre état (en marche,
+arrêté). À l'étape 1, « essai » est un conteneur créé à partir de l'image python:3.12-slim. Quand on
+supprime le conteneur, l'image reste.
+
+Si on modifie api/main.py, le conteneur ne voit pas le nouveau code. Il faut :
+1. reconstruire l'image (docker build) ;
+2. supprimer l'ancien conteneur et en lancer un nouveau (docker run).
+Dans Kubernetes : charger la nouvelle image (kind load), puis lancer kubectl set image.
+
+
+Question 2 - Pourquoi requirements.txt utilise-t-il == ? Quel risque avec scikit-learn sans version ?
+-----------------------------------------------------------------------
+Le signe == fixe la version exacte. Ainsi, l'image construite aujourd'hui ou dans six mois sera la même :
+c'est la reproductibilité.
+Le modèle a été enregistré avec scikit-learn 1.9.1. Sans version, pip installerait la dernière version.
+Elle pourrait refuser d'ouvrir le fichier .pkl, ou pire, donner des prédictions différentes sans aucun
+message d'erreur.
+J'ai vérifié : 1.9.1 sur ma machine et 1.9.1 dans le conteneur, donc 0,6738 partout.
+
+
+Question 3 - Vos deux durées de reconstruction et l'explication avec les couches et le cache.
+-----------------------------------------------------------------------
+- Bon ordre (Dockerfile du cours) : 5,8 s.
+- Mauvais ordre (Dockerfile.mauvais) : environ 50 s.
+
+Chaque instruction du Dockerfile crée une couche. Docker réutilise une couche déjà construite (le cache)
+si rien n'a changé avant elle. Dès qu'une couche change, toutes les couches suivantes sont reconstruites.
+- Bon ordre : on copie d'abord requirements.txt et on installe les bibliothèques, puis on copie le code.
+  Si on change seulement le code, l'installation reste dans le cache. Seule la copie du code est refaite.
+- Mauvais ordre : on copie tout le dossier (COPY . .) avant l'installation. Une seule ligne de code
+  modifiée change cette couche, donc pip réinstalle toutes les bibliothèques.
+
+
+Question 4 - Différence entre RUN et CMD ? Pourquoi --host 0.0.0.0 ? EXPOSE 8000 suffit-il ?
+-----------------------------------------------------------------------
+- RUN s'exécute pendant la construction de l'image. Le résultat est gardé dans l'image (par exemple
+  l'installation des bibliothèques).
+- CMD est la commande lancée au démarrage du conteneur (ici, lancer uvicorn).
+- --host 0.0.0.0 : par défaut, uvicorn écoute seulement à l'intérieur du conteneur (127.0.0.1). On ne
+  peut donc pas l'appeler de l'extérieur. Avec 0.0.0.0, il écoute sur toutes les cartes réseau du
+  conteneur.
+- EXPOSE 8000 ne suffit pas : c'est seulement une information. Pour joindre le service depuis ma machine,
+  il faut publier le port avec docker run -p 8000:8000 (ou utiliser kubectl port-forward dans
+  Kubernetes).
+
+
+Question 5 - Rôle du Deployment, du Service et de l'étiquette app: fraude-api ? Et si le selector
+indiquait app: fraude ?
+-----------------------------------------------------------------------
+- Le Deployment décrit ce qu'on veut : par exemple 2 pods avec l'image fraude-api:1.0. Il crée les pods,
+  les surveille, les recrée s'ils disparaissent, et gère les mises à jour et les retours en arrière.
+- Le Service donne une seule adresse stable (http://fraude-api) et répartit les requêtes entre les pods.
+- L'étiquette app: fraude-api fait le lien : le Deployment la met sur ses pods, et le Service envoie les
+  requêtes aux pods qui ont cette étiquette.
+Si le selector du Service indiquait app: fraude, il ne trouverait aucun pod. Le Service n'aurait aucune
+destination, et toutes les requêtes échoueraient, même si les pods fonctionnent bien.
+
+
+Question 6 - Pourquoi les pods passent par 0/1 avant 1/1 ? Sans readinessProbe, que se serait-il passé
+avec la version 2.1 ?
+-----------------------------------------------------------------------
+Le conteneur démarre tout de suite, mais le service a besoin d'environ 20 secondes pour charger la forêt
+de 300 arbres. Pendant ce temps, la sonde readinessProbe (/health) ne répond pas : le pod reste à 0/1
+(pas prêt) et Kubernetes ne lui envoie aucune requête.
+
+Sans readinessProbe, le pod de la version 2.1 aurait été considéré comme prêt dès son démarrage. Il
+aurait reçu des requêtes, puis il se serait arrêté car le fichier du modèle était introuvable. Les
+clients auraient reçu des erreurs. Pire : la mise à jour aurait continué et remplacé les pods 2.0, et le
+service aurait été complètement en panne. Avec la sonde, le pod 2.1 n'est jamais devenu prêt, la mise à
+jour s'est arrêtée, et les pods 2.0 ont continué à répondre (0 erreur côté client).
+
+
+Question 7 - Combien d'erreurs pendant la mise à jour de l'étape 18 ? À quoi sert preStop ?
+-----------------------------------------------------------------------
+0 erreur sur 208 requêtes. Pendant quelques secondes, les versions 1.0 et 2.0 répondaient en même temps.
+
+La ligne preStop (sleep 5) retarde l'arrêt d'un ancien pod de 5 secondes. Kubernetes le retire d'abord du
+Service (il ne reçoit plus de nouvelles requêtes), puis il le laisse finir les requêtes en cours avant de
+l'arrêter. Sans preStop, le pod est arrêté tout de suite et quelques requêtes sont coupées (le cours a
+mesuré 7 erreurs sur 533 sans preStop).
+
+
+Question 8 - Tableau « avantage / mesure obtenue »
+-----------------------------------------------------------------------
+Avantage       | Mesure obtenue
+---------------|---------------------------------------------------------------------------
+Cohérence      | Mme Benali : 0,6738 sur ma machine, dans Docker et dans Kubernetes ;
+               | scikit-learn 1.9.1 partout.
+Portabilité    | Image enregistrée dans un fichier .tar (docker save), supprimée, puis rechargée
+               | (docker load) : même identifiant (2a05a6b39472). Le fichier peut être copié sur
+               | une autre machine, sans Internet.
+Évolutivité    | 2 pods : environ 5 requêtes / 2 s ; 3 pods : environ 13 requêtes / 2 s, 0 erreur.
+               | Un pod supprimé a été recréé automatiquement en quelques secondes.
+               | Mise à jour et retour en arrière sans aucune erreur.

@@ -1,0 +1,175 @@
+TP 11 - Applications web et mobile pour le modèle : Flask, Django, React Native
+Réponses aux questions du compte rendu
+Parcours mobile choisi : React Native (app_mobile)
+Valeur de contrôle sur ce poste : Mme Benali (1800 MAD, 30 mois, 4 opérations, nuit) -> probabilité 0,6738
+=====================================================================================================
+
+
+1. Avec la version 1 du site Flask, un montant de -5 donne un verdict. Pourquoi le modèle ne proteste-t-il pas ?
+   À quels endroits du projet vérifie-t-on maintenant les données ?
+-----------------------------------------------------------------------------------------------------
+Un modèle de machine learning ne vérifie rien : il applique ses arbres de décision à n'importe quelles
+valeurs numériques. Il n'a jamais « appris » qu'un montant ne peut pas être négatif ; il trouve simplement
+les branches qui correspondent et renvoie un résultat (ici « Transaction normale : probabilité 0,0011 »).
+Le verdict est donc absurde, mais rien ne le signale.
+
+Les données sont maintenant vérifiées à plusieurs endroits :
+- l'API : schéma Pydantic (Field(gt=0, le=1_000_000), bornes sur chaque champ, extra="forbid") -> code 422 ;
+- le site Flask version 2 : dictionnaire BORNES testé avant d'appeler le modèle
+  -> « Valeur hors bornes : montant » ;
+- le site Django : forms.py (min_value / max_value), vérifié par le serveur ; le navigateur fait une
+  première vérification grâce aux attributs HTML générés, mais elle se contourne facilement (F12) ;
+- l'application mobile n'ajoute pas de vérification : elle s'appuie sur le refus 422 de l'API et affiche
+  « Donnees saisies invalides. ».
+Règle : on vérifie les données AVANT de prédire, et la vérification côté serveur est la seule fiable.
+
+
+2. Le site Flask charge model.pkl, le site Django appelle l'API. Comparez les deux approches quand une nouvelle
+   version du modèle est livrée.
+-----------------------------------------------------------------------------------------------------
+- Flask (modèle dans le site) : le fichier model.pkl est copié dans l'application. À chaque nouvelle version,
+  il faut remplacer le fichier dans CHAQUE application qui le contient (site, mobile, guichet...) et
+  redéployer chacune d'elles. On risque d'avoir des versions différentes selon les applications, et les
+  vérifications des données sont dupliquées à plusieurs endroits.
+- Django (appelle l'API) : le site ne contient pas de modèle. La nouvelle version est déployée UNE seule
+  fois, dans l'API ; tous les clients (Django, application mobile, autres) l'utilisent immédiatement sans
+  aucune modification. Seul le champ version_modele de la réponse change, ce qui permet de savoir quelle
+  version a produit chaque prédiction.
+L'approche par API centralise le modèle, les vérifications et le suivi : c'est celle qui passe à l'échelle.
+
+
+3. Dans Django, à quoi servent models.py, forms.py, views.py, urls.py et admin.py ? Que garde la base du site
+   que le journal de l'API ne garde pas, et pourquoi ?
+-----------------------------------------------------------------------------------------------------
+- models.py : définit la table Verification de la base de données (une ligne par vérification : date,
+  montant, ancienneté, freq_24h, nuit, probabilité, fraude, id_requete).
+- forms.py : définit les champs du formulaire et leurs bornes ; Django vérifie les données avant tout appel.
+- views.py : la logique de la page : valide le formulaire, appelle l'API (clé dans X-API-Key, délai de 5 s),
+  enregistre le résultat dans la base, ou affiche un message clair si l'API ne répond pas.
+- urls.py : associe chaque adresse à une vue ( / -> verifier, /admin/ -> administration).
+- admin.py : affiche l'historique des vérifications dans l'administration (colonnes, filtre « fraude »).
+
+La base du site garde les DONNÉES DU DOSSIER (montant, ancienneté, nombre d'opérations, nuit) avec le
+résultat et la référence : c'est l'historique métier, utile pour le suivi et l'audit des décisions.
+Le journal de l'API, lui, ne contient AUCUNE donnée personnelle : seulement l'identifiant de requête, la
+version du modèle, la probabilité et la durée. Le journal sert à l'exploitation technique, il est lu par
+plus de personnes et doit respecter le principe de minimisation des données (loi 09-08).
+La référence id_requete relie les deux sans dupliquer les données personnelles
+(exemple : 7af050d0 dans l'historique Django et « prediction id=7af050d0 » dans le journal).
+
+
+4. Pourquoi l'application dans le navigateur (ports 8081 et 8082) a-t-elle besoin de CORS, alors que le site
+   Django ou l'application sur un téléphone n'en ont pas besoin ? Que faire si une nouvelle page web tourne sur
+   le port 8090 ?
+-----------------------------------------------------------------------------------------------------
+CORS est une règle appliquée par le NAVIGATEUR. Une page chargée depuis une origine (http://localhost:8081)
+ne peut lire la réponse d'une autre origine (l'API sur le port 8010) que si l'API l'autorise explicitement.
+Le navigateur envoie d'abord une pré-vérification (requête OPTIONS) ; sans autorisation, il bloque la réponse
+(« blocked by CORS policy ») et l'application affiche « Pas de connexion au service. » (test 6).
+- Le site Django appelle l'API depuis le serveur (bibliothèque requests de Python) : il n'y a pas de
+  navigateur dans l'appel, donc pas de CORS.
+- Une application sur téléphone (Expo Go, APK) n'est pas une page web : pas de CORS non plus.
+
+Pour une nouvelle page sur le port 8090 : ajouter http://localhost:8090 à la variable ORIGINES_WEB dans le
+fichier api/.env, puis REDÉMARRER l'API (le fichier .env n'est lu qu'au démarrage), et vérifier avec
+python verifier_cors.py. On ne modifie jamais l'application : CORS se corrige dans l'API.
+
+
+5. Que désigne localhost dans l'émulateur Android ? Pourquoi 10.0.2.2 échoue-t-il dans Chrome, et comment kIsWeb
+   règle-t-il le problème ? Quelle adresse met-on pour un vrai téléphone ?
+-----------------------------------------------------------------------------------------------------
+- Dans l'émulateur Android, localhost désigne l'émulateur lui-même, pas le poste de travail. Le poste est
+  joignable depuis l'émulateur par l'adresse spéciale 10.0.2.2.
+- 10.0.2.2 n'existe QUE dans l'émulateur : dans Chrome, un appel vers cette adresse attend jusqu'au délai
+  d'attente puis échoue.
+- kIsWeb vaut true quand l'application Flutter tourne dans un navigateur : le fichier config.dart choisit
+  alors automatiquement localhost, et 10.0.2.2 sur l'émulateur. Le même code fonctionne dans les deux cas.
+- Pour un vrai téléphone sur le même Wi-Fi : l'adresse IPv4 Wi-Fi du poste. Sur ce poste :
+  http://10.22.87.180:8010 (testé depuis le téléphone : /health répond {"statut":"ok"}).
+  Attention à ne pas prendre les cartes réseau virtuelles (WSL 172.31.128.1, VMware 192.168.16.1),
+  qui n'existent qu'à l'intérieur du poste. Il faut aussi lancer l'API avec --host 0.0.0.0 et autoriser
+  le port dans le pare-feu.
+
+
+6. Pourquoi teste-t-on la couche service (étape 12) avant d'écrire l'écran ? Que se passerait-il au cas 5 sans
+   délai d'attente ?
+-----------------------------------------------------------------------------------------------------
+On teste la couche service seule pour vérifier, en quelques secondes et sans interface graphique, que CHAQUE
+situation donne le bon résultat ou le bon message : succès (0,6738), 422 (« Donnees saisies invalides. »),
+401 (« Application non autorisee. »), API arrêtée (« Pas de connexion au service. ») et API muette
+(« Le service ne repond pas, reessayez. »). L'écran est ensuite construit sur une couche déjà validée :
+un problème d'affichage ne se confond pas avec un problème de réseau, et les tests sont reproductibles.
+
+Sans délai d'attente au cas 5, la requête attendrait indéfiniment la réponse du serveur muet : le bouton
+resterait grisé, la roue tournerait sans fin, l'utilisateur n'aurait aucun message et ne pourrait pas
+réessayer. L'application paraîtrait figée. Avec le délai (8 s, 3 s dans l'essai), le message s'affiche et
+l'application reste utilisable.
+
+
+7. Citez les quatre états de l'écran et expliquez pourquoi le bouton est désactivé pendant l'appel.
+-----------------------------------------------------------------------------------------------------
+Les quatre états :
+  1. formulaire : saisie du dossier, en attente ;
+  2. chargement : appel en cours, bouton grisé avec une roue ;
+  3. résultat : verdict, probabilité, version du modèle et référence ;
+  4. erreur : message clair (données invalides, clé refusée, pas de connexion, service muet...).
+Le bouton est désactivé pendant l'appel pour éviter les doubles envois : plusieurs clics enverraient
+plusieurs requêtes identiques (doublons dans l'historique, consommation inutile de la limite de 60 requêtes
+par minute, réponses qui arrivent dans le désordre et affichage incohérent). Il indique aussi visuellement
+à l'utilisateur que la demande est en cours.
+
+
+8. À l'étape 15, l'API est passée d'uvicorn à un conteneur sans modification des applications. Qu'est-ce qui l'a
+   rendu possible ?
+-----------------------------------------------------------------------------------------------------
+Les applications ne dépendent que du CONTRAT de l'API et de son ADRESSE :
+- contrat : POST /v1/predict, en-tête X-API-Key, envoi {montant, anciennete, freq_24h, nuit},
+  réponse {fraude, probabilite, version_modele, id_requete} ;
+- adresse : 127.0.0.1:8010.
+Le conteneur expose exactement le même contrat à la même adresse (docker run -p 8010:8000) et reçoit la même
+configuration (clé et origines autorisées) au lancement, par --env-file .env, sans rien écrire dans l'image.
+La façon de déployer l'API est cachée derrière cette interface : l'application mobile et le site Django ont
+continué à fonctionner (toujours 0,6738) sans modification.
+
+
+9. La clé cle-app-mobile-tp11 est lue par Django dans .env, mais écrite dans la configuration de l'application
+   mobile. Dans quel cas reste-t-elle secrète ? Que mettre en place pour une application grand public ?
+-----------------------------------------------------------------------------------------------------
+- Dans Django, la clé reste sur le SERVEUR (lue dans .env, jamais écrite dans le code) ; l'appel à l'API se
+  fait de serveur à serveur, le navigateur ne la voit jamais : elle reste secrète.
+- Dans l'application mobile, la clé est écrite dans le code livré à l'utilisateur : n'importe qui peut la
+  récupérer (décompilation de l'APK, inspection du réseau dans le navigateur avec F12). Elle n'est donc PAS
+  secrète : elle ne fait qu'identifier l'application.
+
+Pour une application grand public :
+- une authentification par utilisateur (connexion, jetons OAuth2 / JWT délivrés par un serveur, avec
+  expiration et révocation) au lieu d'une clé unique partagée ;
+- une passerelle côté serveur (« backend for frontend ») qui garde la vraie clé et que l'application appelle ;
+- une attestation de l'application (Play Integrity sur Android, App Attest sur iOS) ;
+- une limite de débit par utilisateur et par adresse IP, une surveillance des abus, et HTTPS partout.
+
+
+10. Android refuse le HTTP en clair par défaut. Que faut-il changer avant de publier l'application, côté API et
+    côté application ?
+-----------------------------------------------------------------------------------------------------
+- Côté API : la servir en HTTPS, avec un certificat reconnu (Let's Encrypt, certificat du fournisseur
+  cloud, ou une passerelle / un proxy inverse HTTPS placé devant l'API), sur un nom de domaine plutôt
+  qu'une adresse IP. Garder la clé et les origines autorisées dans la configuration, jamais dans le code.
+- Côté application : remplacer l'adresse http://... par https://api.mondomaine... dans le fichier de
+  configuration, et supprimer android:usesCleartextTraffic="true" du manifeste Android (on garde la
+  permission INTERNET). Le HTTP en clair est alors interdit par défaut, comme le veut Android.
+Le HTTP en clair expose la clé et les données du client à toute personne sur le réseau (voir l'espion du
+TP 10) ; le navigateur du téléphone l'a d'ailleurs signalé par un avertissement « non sécurisé » lors du test
+de /health.
+
+
+=====================================================================================================
+Écarts avec le sujet (propres à ce poste)
+- Valeur de contrôle 0,6738 au lieu de 0,8899 (forêt entraînée sur ce poste, identique depuis le TP 8).
+- API sur le port 8010 (8000 occupé par Airbyte) ; Flask sur 5001 (5000 occupé par MLflow).
+- Adresses 127.0.0.1 au lieu de localhost dans les scripts (sous Windows, localhost ajoutait environ 2 s).
+- Commandes lancées avec « python -m ... » (lanceurs du .venv cassés après le déplacement du projet).
+
+Références relevées
+- Django : 7af050d0 (1800), 43265d98 (250), 86f145b2 (12000), puis d5b32422 avec l'API en conteneur.
+- Application React Native : dfc4f8ba (API uvicorn), eaa43f67 / c00b7765, 560d4c13, e5d8075e (API en conteneur).

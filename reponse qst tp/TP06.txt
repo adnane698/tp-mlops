@@ -1,0 +1,105 @@
+TP 6 - Créer et déployer un modèle avec une plateforme AutoML (H2O et FLAML)
+Réponses aux questions du compte rendu (français simple, niveau B1.2)
+=======================================================================
+
+Mes résultats :
+- H2O : modèle retenu = Stacked Ensemble, F1 = 0,8623, latence médiane environ 320 ms, taille 5,11 Mo.
+- FLAML : modèle retenu = LightGBM, F1 = 0,8359, latence médiane environ 20 ms, taille 43 Ko.
+- Réglage manuel du TP 3 : forêt de 300 arbres, F1 = 0,8669, taille 16,1 Mo.
+- Sous Windows, H2O n'a pas XGBoost. Le classement contient donc seulement des GBM, GLM, DRF et XRT.
+
+
+Question 1 - Le modèle retenu par H2O est un Stacked Ensemble. Qu'est-ce que c'est ? Qu'est-ce que
+cela change pour expliquer une décision à un client ?
+-----------------------------------------------------------------------
+Un Stacked Ensemble est un « modèle de modèles ». Plusieurs modèles donnent chacun leur réponse
+(ici des GBM, un GLM, des forêts). Ensuite, un dernier modèle (un GLM) apprend comment mélanger ces
+réponses pour donner la décision finale.
+
+Le problème, c'est l'explication. Si la carte d'un client est bloquée, il faut lui dire pourquoi. Avec
+un Stacked Ensemble, la décision vient de dix modèles mélangés. Il est donc très difficile de donner une
+raison simple, comme « le montant était élevé et le paiement a eu lieu la nuit ».
+En plus, le gain est très petit : l'ensemble a une AUC de 0,9870, et le meilleur GBM seul a 0,9856.
+On perd beaucoup en clarté pour gagner très peu. Avec un seul modèle, on peut utiliser l'importance des
+variables (ici : montant, puis freq_24h, puis anciennete, puis nuit) pour expliquer la décision.
+
+
+Question 2 - Pourquoi avoir fixé max_models, seed et exclu Deep Learning ? Qu'aurait-on perdu avec
+max_runtime_secs=60 ?
+-----------------------------------------------------------------------
+Le but est d'obtenir le même résultat à chaque fois : c'est la reproductibilité.
+- max_models=10 : H2O entraîne toujours le même nombre de modèles.
+- seed=42 : le hasard est fixé. On le voit dans le journal de H2O Flow : « Build control seed: 42 ».
+- Deep Learning est exclu, parce que ce type de modèle ne donne pas toujours le même résultat, même
+  avec la même graine.
+
+Avec max_runtime_secs=60, H2O s'arrête après 60 secondes. Sur un ordinateur rapide ou peu chargé, il
+entraîne beaucoup de modèles ; sur un ordinateur lent, il en entraîne moins. Deux lancements donneraient
+alors deux classements et deux scores différents. On ne pourrait plus comparer ni vérifier les résultats.
+
+Remarque : même avec une graine fixe, le résultat dépend aussi du système. Sous Windows, XGBoost
+n'existe pas dans H2O, donc mon F1 (0,8623) est différent de celui du sujet (0,8464).
+
+
+Question 3 - Le modèle H2O est beaucoup plus lent que le modèle FLAML. D'où vient cet écart ? Quel
+modèle choisir pour autoriser un paiement en temps réel ?
+-----------------------------------------------------------------------
+Mes mesures : environ 320 ms pour H2O, environ 20 ms pour FLAML. H2O est donc environ 16 fois plus lent
+(le sujet annonce environ 50 fois, mais l'ordre de grandeur est le même).
+
+Le modèle H2O ne tourne pas directement dans Python. À chaque appel :
+1. la transaction est envoyée au serveur Java de H2O ;
+2. elle est transformée en tableau H2O (H2OFrame) ;
+3. les dix modèles et le modèle final calculent la réponse ;
+4. le résultat est renvoyé et transformé à nouveau en tableau Python.
+Ce va-et-vient entre Python et Java coûte beaucoup de temps. Même un appel en erreur prenait environ
+306 ms.
+FLAML, lui, utilise un seul modèle LightGBM, directement dans la mémoire de Python.
+
+Pour autoriser un paiement en temps réel, la réponse doit arriver très vite. Je choisis donc FLAML (ou un
+autre modèle Python autonome), et pas H2O.
+
+
+Question 4 - Que révèle le message « Object ... not found » sur l'architecture du service H2O ? Comment
+détecter automatiquement cette panne ?
+-----------------------------------------------------------------------
+Ce message montre que le service MLflow (port 8100) ne contient pas vraiment le modèle. Il sert
+seulement d'intermédiaire. Le vrai modèle est dans la mémoire du serveur Java H2O.
+Quand on redémarre H2O, sa mémoire est vidée et le modèle disparaît. Mais le service sur le port 8100
+continue de répondre... avec une erreur. Un simple test « est-ce que le port répond ? » ne voit donc pas
+la panne.
+
+Pour la détecter automatiquement (comme au TP 7 avec Node-RED) : on envoie toutes les 10 secondes une
+vraie transaction de test au service, et on vérifie que la réponse contient bien une prédiction. Si on
+reçoit une erreur, on déclenche une alerte (message, journal d'incidents) et éventuellement un
+redémarrage automatique du service.
+
+
+Question 5 - Le réglage manuel du TP 3 a le meilleur F1. Quel modèle déployer en production, et selon
+quels critères autres que le F1 ?
+-----------------------------------------------------------------------
+Les trois modèles ont un F1 proche (entre 0,84 et 0,87). Le F1 ne suffit donc pas pour choisir. Il faut
+aussi regarder :
+- la vitesse de réponse : H2O est trop lent pour le temps réel ;
+- les dépendances : H2O a besoin de Java et d'un serveur qui ne doit jamais redémarrer ;
+- la taille du modèle et le coût du serveur ;
+- l'explicabilité : le Stacked Ensemble est difficile à expliquer ;
+- la simplicité de maintenance et la reproductibilité.
+
+Mon choix : la forêt du TP 3. Elle a le meilleur F1 (0,8669), elle fonctionne seulement avec Python, elle
+survit à un redémarrage et elle reste explicable. FLAML est une bonne solution de remplacement si la
+vitesse ou la taille sont très importantes (43 Ko, environ 20 ms), mais il perd environ 3 points de F1.
+Je n'utilise pas H2O pour la production en temps réel.
+
+
+Question 6 - Que faut-il conserver pour reconstruire le même modèle H2O dans deux ans ?
+-----------------------------------------------------------------------
+- Le script src/h2o_automl.py et ses réglages (max_models=10, seed=42, exclusion de Deep Learning,
+  tri par AUC).
+- Les données exactes, versionnées avec DVC, et la façon de les découper (random_state=42).
+- Les versions exactes des outils : H2O 3.46.0.12, Java Temurin 17, Python, et toutes les bibliothèques
+  (avec pip freeze).
+- Le système d'exploitation : sous Windows, XGBoost manque, donc le classement change.
+- L'expérience et le modèle enregistrés dans MLflow.
+Attention : le format binaire de H2O ne peut être relu qu'avec la même version de H2O. Il faut donc
+garder cette version installable.

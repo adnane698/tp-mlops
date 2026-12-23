@@ -1,0 +1,40 @@
+Questions du compte rendu
+
+
+1. Trois éléments du dossier model, en plus du fichier sérialisé
+
+Dans mon projet, le dossier contenait le modèle (model.skops) et plusieurs autres fichiers :
+MLmodel : il décrit le modèle (ses « flavors », comme python_function et sklearn) et sa signature. C’est ce fichier qui permet à MLflow 
+de savoir comment charger et appeler le modèle.
+requirements.txt (avec conda.yaml et python_env.yaml) : il liste les bibliothèques et leurs versions. On peut ainsi recréer le même 
+environnement pour faire tourner le modèle ailleurs.
+input_example.json : c’est un exemple d’entrée valide. Il montre à quoi ressemble une requête correcte et sert à tester le modèle rapidement.
+
+2. Différence entre une version et un alias
+
+Une version est un numéro attribué automatiquement à chaque enregistrement du modèle dans le registre : v1, v2, v3. Il ne change jamais et
+ désigne toujours le même modèle. Un alias est une étiquette que je peux déplacer d’une version à une autre, par exemple production ou staging. Le service d’inférence utilise l’alias parce que son code ne change jamais : il charge models:/fraude@production. Pour changer de modèle, ou revenir en arrière, il suffit de déplacer l’alias dans le registre. Je n’ai ni à modifier ni à redéployer le code. Dans mon TP, le retour arrière a consisté à remettre production sur la version 1, et le code du client n’a pas bougé d’une ligne.
+
+3. Expliquer une décision prise il y a six mois
+
+Je retrouverais l’exécution qui a produit le modèle et je m’appuierais sur tout ce qui a été journalisé. Les paramètres (n_estimators, 
+max_depth) montrent comment il a été configuré. Les métriques (F1, précision, rappel, AUC) montrent pourquoi il a été jugé bon. Les artefacts,
+ comme la matrice de confusion et les importances des variables, aident à comprendre son comportement. Les tags (auteur, commit Git, 
+ version du jeu de données) disent qui l’a fait, avec quel code et sur quelles données. Enfin, la description de la version dans le registre
+  indique qui l’a validé et quand. Avec tout cela, je peux expliquer et même rejouer la décision.
+
+4. Pourquoi journaliser le commit Git et la version des données en tags
+
+Le commit Git identifie exactement la version du code qui a produit l’exécution. La version du jeu de données (par exemple transactions v1,
+ ou l’empreinte DVC) identifie les données utilisées. Sans ces deux informations, je ne pourrais pas rejouer l’exécution à l’identique. Le code
+  et les données évoluent, et les résultats changeraient. Ces tags relient donc l’exécution MLflow au code et aux données, ce qui rend 
+  le résultat traçable et reproductible. Ils permettent aussi de retrouver rapidement toutes les exécutions faites sur la même version 
+  des données.
+
+5. Intérêt de la signature pour l’équipe qui développera l’API au TP 10
+
+La signature indique les noms et les types des colonnes que le modèle attend, ainsi que le type de la sortie. L’équipe qui développe l’API sait
+ donc exactement quel format d’entrée envoyer, sans avoir à deviner ou à lire le code d’entraînement. De plus, MLflow vérifie la signature 
+ à chaque appel. J’ai pu le constater : une requête avec une seule colonne a été refusée avec un message qui nommait les colonnes manquantes
+  (SCHEMA_ENFORCEMENT_FAILED). Une entrée mal formée est rejetée avant d’atteindre le modèle, avec une erreur claire. Sans signature, le modèle
+   aurait échoué plus tard, avec un message incompréhensible.

@@ -1,0 +1,48 @@
+Questions du compte rendu
+
+1. Pourquoi l’entraînement ne refait-il jamais le découpage ?
+
+Si chaque étape refaisait son propre découpage, le jeu de test changerait à chaque exécution. Les scores ne seraient plus comparables 
+d’une exécution à l’autre, car on ne les mesurerait pas sur les mêmes lignes. Il y aurait aussi un risque de fuite de données : des lignes qui
+ servent au test dans une étape pourraient se retrouver dans l’entraînement d’une autre. Dans mon pipeline, le découpage se fait une seule fois
+  dans l’étape de préparation (1 250 lignes de test, graine 42). Les étapes suivantes lisent simplement train.csv et test.csv.
+   L’évaluation porte donc toujours sur les mêmes lignes.
+
+
+   2. Intérêt des exécutions parent et enfants
+
+Avec un run parent et trois runs enfants, chaque étape (préparer, entraîner, évaluer) est visible séparément dans MLflow, avec son statut et
+ sa durée. Si le pipeline échoue, je vois tout de suite quelle étape a posé problème. Le run parent regroupe l’ensemble : les paramètres, 
+ les métriques finales et la décision d’accepter ou de refuser le modèle. Une seule ligne résume donc une exécution complète. Avec un seul run,
+  tout serait mélangé et plus difficile à lire.
+
+
+  3. Choisir le seuil dans un vrai projet
+
+Je ne fixerais pas 0,82 au hasard. Je le choisirais à partir du besoin métier : combien coûte une fraude manquée par rapport à une fausse alerte
+ ? Je regarderais aussi la performance du modèle déjà en production, car le nouveau ne doit pas être moins bon. Je le validerais sur des données
+  jamais vues. Je garderais une marge de sécurité, et je déciderais avec les équipes métier, pas seul. Enfin, je réviserais
+   le seuil régulièrement, car les données et les besoins changent.
+
+   4. Deux params.yaml différents sans versionnement
+
+Les deux étudiants obtiendraient des résultats différents avec le même code. Ils ne pourraient pas expliquer l’écart ni reproduire le résultat 
+de l’autre, car personne ne saurait quels réglages ont servi. Le pipeline ne serait plus reproductible. Il faut donc versionner params.yaml
+ dans Git, et journaliser les paramètres dans MLflow, comme je l’ai fait avec mlflow.log_params.
+
+
+ 5. Étape la plus coûteuse sur un vrai jeu de données
+
+C’est l’entraînement, qui demande le plus de calcul sur un gros jeu de données. La préparation peut aussi être longue si les données sont
+ très volumineuses. Cela implique de ne relancer une étape que si ses entrées ou ses paramètres ont changé, avec un système de cache comme DVC.
+  Il faut aussi prévoir des ressources adaptées (GPU ou machines distantes) et suivre la durée de chaque étape. Dans mon TP,
+   la séparation en étapes indépendantes le permet déjà.
+
+
+   6. Effet de stratify : le modèle est-il devenu moins bon ?
+
+Non, le modèle est le même. Ce qui change, c’est le découpage, donc les lignes du jeu de test, et donc la mesure. Le F1 passe de 0,8636 à 0,7849
+ parce que l’évaluation porte sur d’autres lignes. Avec seulement 1 250 lignes de test et environ 11 % de fraudes (une centaine de cas), 
+ quelques cas en plus ou en moins suffisent à faire bouger le F1. On mesure donc la performance du modèle sur un échantillon précis,
+  qui comporte une part de hasard, et non une qualité absolue. Pour comparer deux modèles correctement, il faut les évaluer sur exactement 
+  le même jeu de test.

@@ -1,0 +1,124 @@
+TP 10 - Déployer et sécuriser une API REST
+Réponses aux questions du compte rendu (français simple, niveau B1.2)
+=======================================================================
+
+Mes résultats :
+- Probabilité de Mme Benali : 0,6738.
+- API sur le port 8010 (le port 8000 était pris par Airbyte), Flask sur le port 5001.
+- Modèle chargé une fois : médiane 61,0 ms ; modèle rechargé à chaque requête : médiane 211,9 ms.
+- 1 processus : 12 requêtes/s ; 2 processus : 19 requêtes/s (avec 20 clients en même temps).
+
+
+Question 1 - Pour montant=abc, Flask a répondu 500 et FastAPI 422. Lequel aide le développeur ?
+-----------------------------------------------------------------------
+FastAPI (422) aide le développeur.
+- Le code 4xx dit « votre requête est fausse ». Le code 500 dit « le serveur a planté ». Avec 500, le
+  développeur pense à une panne du serveur.
+- FastAPI répond en JSON et dit exactement où est le problème et pourquoi :
+  champ « montant », « Input should be a valid number ».
+- Flask renvoie une page HTML sans aucune explication. Le développeur ne sait pas quoi corriger.
+
+
+Question 2 - Différence entre 404, 405 et 422 ?
+-----------------------------------------------------------------------
+- 404 (Not Found) : l'adresse n'existe pas. Exemple : POST /predict (l'ancienne adresse sans /v1).
+- 405 (Method Not Allowed) : l'adresse existe, mais pas avec cette méthode. Exemple : GET /v1/predict
+  alors que l'API attend POST.
+- 422 (Unprocessable Content) : la bonne adresse et la bonne méthode, mais les données sont refusées.
+  Exemples : montant = -5, ou un champ inconnu « pays ». Le message explique la raison.
+
+
+Question 3 - Vos deux médianes de l'étape 6 et leur rapport. Pourquoi les 5 tests passent-ils quand
+même ? Quel test aurait détecté le problème ?
+-----------------------------------------------------------------------
+- Modèle chargé une seule fois : 61,0 ms.
+- Modèle rechargé à chaque requête : 211,9 ms.
+Le rapport est d'environ 3,5 : la version lente est 3,5 fois plus lente.
+
+Les 5 tests passent quand même, parce qu'ils vérifient seulement le résultat (les codes et la
+probabilité 0,6738). Le résultat est identique dans les deux versions. Les tests ne mesurent pas la
+vitesse.
+Un test de performance (test de charge avec une limite, par exemple « la médiane doit rester sous
+100 ms ») aurait détecté le problème. C'est ce que mesure le script charge.py.
+
+Remarque : sous Windows, utiliser « localhost » ajoutait environ 2 secondes par requête (Windows essaie
+d'abord IPv6). J'ai donc fait les mesures avec 127.0.0.1.
+
+
+Question 4 - Vos deux débits de l'étape 7. Avec --workers 2, la limite de 60 requêtes par minute est-elle
+encore respectée exactement ?
+-----------------------------------------------------------------------
+- 1 processus : 12 requêtes par seconde (médiane 1 694 ms).
+- 2 processus : 19 requêtes par seconde (médiane 1 025 ms).
+
+Non, la limite n'est plus respectée exactement. Le compteur de requêtes est gardé dans la mémoire de
+chaque processus. Avec 2 processus, il y a 2 compteurs séparés. Une même clé peut donc faire jusqu'à
+2 x 60 = 120 requêtes par minute, selon la façon dont les requêtes sont réparties.
+Solution : garder le compteur dans un stockage partagé (par exemple Redis) ou dans une passerelle placée
+devant l'API.
+
+
+Question 5 - Une clé de 43 caractères aléatoires aurait-elle été protégée en HTTP ? Que faut-il
+combiner ?
+-----------------------------------------------------------------------
+Non. L'espion ne devine pas la clé : il la lit directement, en clair, dans l'en-tête X-API-Key. Une clé
+longue et aléatoire aurait été volée dès le premier appel, exactement comme la clé « admin ».
+Avec HTTPS, l'espion voyait seulement des octets chiffrés.
+Il faut donc toujours combiner une clé forte ET HTTPS : la clé forte protège contre la devinette, et
+HTTPS protège contre l'espionnage.
+
+
+Question 6 - Un attaquant peut essayer des millions de clés. Proposez une protection.
+-----------------------------------------------------------------------
+Il faut aussi compter les échecs, par exemple par adresse IP. Après un certain nombre d'erreurs 401 en
+peu de temps, on bloque cette adresse pendant un moment (réponse 429, ou attente de plus en plus longue).
+On peut aussi :
+- envoyer une alerte quand il y a beaucoup de 401 ;
+- utiliser une passerelle ou un pare-feu applicatif (du type fail2ban) ;
+- garder des clés longues et aléatoires, qui rendent ce type d'attaque inutile.
+Dans mon test, la version sécurisée a résisté aux 14 essais du dictionnaire (14 réponses 401).
+
+
+Question 7 - Pourquoi .env est-il dans .gitignore et dans .dockerignore ? Où placer la clé en production ?
+-----------------------------------------------------------------------
+Il y a deux chemins de fuite différents :
+- .gitignore empêche la clé d'entrer dans le dépôt Git. Un dépôt est partagé, copié, et il garde tout son
+  historique pour toujours.
+- .dockerignore empêche la clé d'entrer dans l'image Docker. Sans lui, la commande COPY mettrait .env
+  dans l'image, et n'importe qui ayant l'image pourrait la lire. Je l'ai vu à l'étape 11 : avec la
+  mauvaise image, docker history et printenv montraient la clé.
+En production, la clé est rangée dans un coffre à secrets (HashiCorp Vault, gestionnaire de secrets du
+fournisseur cloud, ou Secrets de Kubernetes). Elle est donnée au lancement comme variable
+d'environnement, jamais écrite dans le code ni dans l'image.
+
+
+Question 8 - Le brouillon a renvoyé une probabilité pour nuit = 7. Pourquoi est-ce plus dangereux qu'une
+erreur 500 ?
+-----------------------------------------------------------------------
+Une erreur 500 se voit : l'erreur est détectée, enregistrée, et le client sait qu'il y a un problème.
+Une réponse 200 avec une probabilité a l'air tout à fait normale. Le client fait confiance à une
+prédiction absurde (le modèle n'a jamais vu nuit = 7) et prend une décision (bloquer ou accepter un
+paiement) sans savoir que c'est faux. C'est une erreur silencieuse. Un attaquant peut aussi l'utiliser
+pour manipuler le résultat.
+La version sécurisée refuse nuit = 7 avec une erreur 422.
+
+
+Question 9 - Parmi les 8 pratiques, lesquelles sont assurées par le code de l'API, et lesquelles par la
+façon de la déployer ?
+-----------------------------------------------------------------------
+Assurées par le code de l'API :
+- 2. clé d'API (APIKeyHeader, comparaison avec compare_digest) ;
+- 4. validation des données (schéma Pydantic, bornes, champs inconnus interdits) ;
+- 5. limite de débit (fonction limiter_debit) ;
+- 6. erreurs discrètes (debug=False, pas de détail technique dans les réponses) ;
+- 8. journal (on choisit ce qu'on écrit : identifiant, version, probabilité, durée, jamais la clé ni
+  les données du client).
+
+Assurées par le déploiement :
+- 1. HTTPS (certificat, uvicorn avec --ssl, ou une passerelle) ;
+- 3. secrets (fichier .env, --env-file, coffre à secrets, .dockerignore) ;
+- 7. pas d'utilisateur root (USER app dans le Dockerfile). Dans mon test : avec root, le faux modèle a
+  été créé ; avec l'utilisateur app, « Permission denied ».
+
+Remarque : en production, la limite de débit et HTTPS sont souvent gérés par une passerelle placée devant
+l'API. Ils passent alors du côté du déploiement.
